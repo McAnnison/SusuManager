@@ -1,6 +1,3 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
 generator client {
   provider = "prisma-client-js"
 }
@@ -10,55 +7,381 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-// User model linked to Supabase Auth UID
-model User {
-  id        String   @id @default(uuid())
-  authId    String   @unique // Supabase auth UID
-  email     String   @unique
-  name      String?
-  role      String   @default("collector") // collector, admin
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+enum BusinessType {
+  INDIVIDUAL
+  ORGANIZATION
+}
+enum BusinessStatus {
+  ACTIVE
+  SUSPENDED
+  CLOSED
+}
+enum BusinessMembershipRole {
+  OWNER
+  ADMIN
+  COLLECTOR
+  ACCOUNTANT
+  AUDITOR
+}
+enum RelationshipStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  REVOKED
+}
+enum SchemeStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+enum EnrollmentStatus {
+  ACTIVE
+  PAUSED
+  COMPLETED
+  WITHDRAWN
+}
+enum ObligationStatus {
+  DUE
+  PARTIALLY_PAID
+  PAID
+  MISSED
+  WAIVED
+}
+enum FinancialTransactionType {
+  CONTRIBUTION
+  PAYOUT
+  REVERSAL
+  ADJUSTMENT
+}
+enum FinancialTransactionStatus {
+  PENDING
+  CONFIRMED
+  REJECTED
+  REVERSED
+}
+enum PaymentMethod {
+  CASH
+  MOBILE_MONEY
+}
+enum PayoutStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  PAID
+  CANCELLED
+}
+enum SettlementStatus {
+  OPEN
+  SUBMITTED
+  VERIFIED
+  DISPUTED
+  CLOSED
+}
 
-  members  Member[]
-  payments Payment[]
+model User {
+  id                    String   @id @default(uuid())
+  authId                String   @unique
+  email                 String   @unique
+  name                  String?
+  role                  String   @default("collector")
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  members               Member[]
+  payments              Payment[]
+  businessMemberships   BusinessUser[]
+  createdTransactions   FinancialTransaction[] @relation("TransactionRecorder")
+  verifiedTransactions  FinancialTransaction[] @relation("TransactionVerifier")
+  createdPayouts        Payout[] @relation("PayoutCreator")
+  approvedPayouts       Payout[] @relation("PayoutApprover")
+  createdSettlements    CashSettlement[] @relation("SettlementCreator")
+  verifiedSettlements   CashSettlement[] @relation("SettlementVerifier")
+  auditLogs             AuditLog[]
 
   @@map("users")
 }
 
-// Member model for Susu members
+model Business {
+  id                String         @id @default(uuid())
+  name              String
+  type              BusinessType
+  status            BusinessStatus @default(ACTIVE)
+  currency          String         @default("GHS") @db.VarChar(3)
+  timezone          String         @default("Africa/Accra")
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  memberships       BusinessUser[]
+  organizationLinks OrganizationBusinessLink[] @relation("OrganizationLinks")
+  independentLinks  OrganizationBusinessLink[] @relation("IndependentBusinessLinks")
+  members           Member[]
+  payments          Payment[]
+  schemes           SusuScheme[]
+  obligations       ContributionObligation[]
+  transactions      FinancialTransaction[]
+  payouts           Payout[]
+  settlements       CashSettlement[]
+  auditLogs         AuditLog[]
+
+  @@index([type, status])
+  @@map("businesses")
+}
+
+model BusinessUser {
+  id         String                 @id @default(uuid())
+  businessId String
+  userId     String
+  role       BusinessMembershipRole
+  status     RelationshipStatus     @default(ACTIVE)
+  createdAt  DateTime               @default(now())
+  updatedAt  DateTime               @updatedAt
+  business   Business               @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  user       User                   @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([businessId, userId])
+  @@index([userId, status])
+  @@map("business_users")
+}
+
+model OrganizationBusinessLink {
+  id                     String             @id @default(uuid())
+  organizationBusinessId String
+  independentBusinessId  String
+  status                 RelationshipStatus @default(PENDING)
+  permissions            String[]           @default([])
+  effectiveFrom          DateTime?
+  effectiveTo            DateTime?
+  authorizedByUserId     String?
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
+  organizationBusiness   Business           @relation("OrganizationLinks", fields: [organizationBusinessId], references: [id], onDelete: Restrict)
+  independentBusiness    Business           @relation("IndependentBusinessLinks", fields: [independentBusinessId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationBusinessId, independentBusinessId])
+  @@index([independentBusinessId, status])
+  @@map("organization_business_links")
+}
+
 model Member {
-  id                  String   @id @default(uuid())
-  name                String
-  phone               String?
-  dailyContribution   Float    // Expected daily contribution amount
-  collectorId         String
-  active              Boolean  @default(true)
-  createdAt           DateTime @default(now())
-  updatedAt           DateTime @updatedAt
+  id                String   @id @default(uuid())
+  name              String
+  phone             String?
+  dailyContribution Float
+  collectorId       String
+  businessId        String?
+  memberNumber      String?
+  active            Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  collector         User      @relation(fields: [collectorId], references: [id], onDelete: Restrict)
+  business          Business? @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  payments          Payment[]
+  enrollments       SchemeEnrollment[]
+  transactions      FinancialTransaction[]
+  payouts           Payout[]
 
-  collector User      @relation(fields: [collectorId], references: [id], onDelete: Cascade)
-  payments  Payment[]
-
+  @@unique([businessId, memberNumber])
+  @@index([businessId, active, createdAt])
   @@map("members")
 }
 
-// Payment model for tracking daily payments
 model Payment {
   id          String   @id @default(uuid())
   amount      Float
   date        DateTime @default(now())
   memberId    String
   collectorId String
+  businessId  String?
   notes       String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  member      Member   @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  collector   User     @relation(fields: [collectorId], references: [id], onDelete: Restrict)
+  business    Business? @relation(fields: [businessId], references: [id], onDelete: Restrict)
 
-  member    Member @relation(fields: [memberId], references: [id], onDelete: Cascade)
-  collector User   @relation(fields: [collectorId], references: [id], onDelete: Cascade)
-
-  @@map("payments")
   @@index([memberId])
   @@index([collectorId])
+  @@index([businessId, date])
   @@index([date])
+  @@map("payments")
+}
+
+model SusuScheme {
+  id                String       @id @default(uuid())
+  businessId        String
+  name              String
+  description       String?
+  dailyContribution Decimal      @db.Decimal(12, 2)
+  currency          String       @default("GHS") @db.VarChar(3)
+  startDate         DateTime     @db.Date
+  endDate           DateTime     @db.Date
+  status            SchemeStatus @default(DRAFT)
+  missedDayPolicy   String       @default("CARRY_FORWARD")
+  commissionRate    Decimal      @default(0) @db.Decimal(7, 4)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  business          Business     @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  enrollments       SchemeEnrollment[]
+
+  @@index([businessId, status])
+  @@index([businessId, startDate, endDate])
+  @@map("susu_schemes")
+}
+
+model SchemeEnrollment {
+  id          String           @id @default(uuid())
+  schemeId    String
+  memberId    String
+  startDate   DateTime         @db.Date
+  endDate     DateTime?        @db.Date
+  status      EnrollmentStatus @default(ACTIVE)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  scheme      SusuScheme       @relation(fields: [schemeId], references: [id], onDelete: Restrict)
+  member      Member           @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  obligations ContributionObligation[]
+
+  @@unique([schemeId, memberId, startDate])
+  @@index([memberId, status])
+  @@map("scheme_enrollments")
+}
+
+model ContributionObligation {
+  id             String           @id @default(uuid())
+  businessId     String
+  enrollmentId   String
+  collectionDate DateTime         @db.Date
+  dueDate        DateTime         @db.Date
+  expectedAmount Decimal          @db.Decimal(12, 2)
+  status         ObligationStatus @default(DUE)
+  notes          String?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  business       Business         @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  enrollment     SchemeEnrollment @relation(fields: [enrollmentId], references: [id], onDelete: Restrict)
+  allocations    PaymentAllocation[]
+
+  @@unique([enrollmentId, collectionDate])
+  @@index([businessId, status, dueDate])
+  @@map("contribution_obligations")
+}
+
+model FinancialTransaction {
+  id                    String                     @id @default(uuid())
+  businessId            String
+  memberId              String?
+  transactionType       FinancialTransactionType
+  paymentMethod         PaymentMethod?
+  amount                Decimal                    @db.Decimal(12, 2)
+  currency              String                     @default("GHS") @db.VarChar(3)
+  status                FinancialTransactionStatus @default(PENDING)
+  reference             String                     @unique
+  idempotencyKey        String?
+  externalReference     String?
+  notes                 String?
+  recordedByUserId      String
+  verifiedByUserId      String?
+  occurredAt            DateTime?
+  confirmedAt           DateTime?
+  reversesTransactionId String?                    @unique
+  createdAt             DateTime                   @default(now())
+  updatedAt             DateTime                   @updatedAt
+  business              Business                   @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  member                Member?                    @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  recordedBy            User                       @relation("TransactionRecorder", fields: [recordedByUserId], references: [id], onDelete: Restrict)
+  verifiedBy            User?                      @relation("TransactionVerifier", fields: [verifiedByUserId], references: [id], onDelete: Restrict)
+  reverses              FinancialTransaction?      @relation("TransactionReversal", fields: [reversesTransactionId], references: [id], onDelete: Restrict)
+  reversal              FinancialTransaction?      @relation("TransactionReversal")
+  allocations           PaymentAllocation[]
+  payout                Payout?
+
+  @@unique([businessId, idempotencyKey])
+  @@unique([businessId, externalReference])
+  @@index([businessId, status, occurredAt])
+  @@index([memberId, occurredAt])
+  @@map("financial_transactions")
+}
+
+model PaymentAllocation {
+  id            String                @id @default(uuid())
+  transactionId String
+  obligationId  String
+  amount        Decimal               @db.Decimal(12, 2)
+  createdAt     DateTime              @default(now())
+  transaction   FinancialTransaction  @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  obligation    ContributionObligation @relation(fields: [obligationId], references: [id], onDelete: Restrict)
+
+  @@unique([transactionId, obligationId])
+  @@index([obligationId])
+  @@map("payment_allocations")
+}
+
+model Payout {
+  id                       String       @id @default(uuid())
+  businessId               String
+  memberId                 String
+  amount                   Decimal      @db.Decimal(12, 2)
+  currency                 String       @default("GHS") @db.VarChar(3)
+  status                   PayoutStatus @default(DRAFT)
+  paymentMethod            PaymentMethod?
+  reference                String?      @unique
+  disbursementTransactionId String?     @unique
+  createdByUserId          String
+  approvedByUserId         String?
+  approvedAt               DateTime?
+  paidAt                   DateTime?
+  createdAt                DateTime     @default(now())
+  updatedAt                DateTime     @updatedAt
+  business                 Business     @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  member                   Member       @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  disbursementTransaction  FinancialTransaction? @relation(fields: [disbursementTransactionId], references: [id], onDelete: Restrict)
+  createdBy                User         @relation("PayoutCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  approvedBy               User?        @relation("PayoutApprover", fields: [approvedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([businessId, status, createdAt])
+  @@index([memberId, createdAt])
+  @@map("payouts")
+}
+
+model CashSettlement {
+  id              String           @id @default(uuid())
+  businessId      String
+  amount          Decimal          @db.Decimal(12, 2)
+  currency        String           @default("GHS") @db.VarChar(3)
+  status          SettlementStatus @default(OPEN)
+  periodStart     DateTime?
+  periodEnd       DateTime?
+  createdByUserId String
+  verifiedByUserId String?
+  reference       String?
+  notes           String?
+  submittedAt     DateTime?
+  verifiedAt      DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  business        Business         @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  createdBy       User             @relation("SettlementCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  verifiedBy      User?            @relation("SettlementVerifier", fields: [verifiedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([businessId, status, createdAt])
+  @@map("cash_settlements")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid())
+  businessId  String?
+  actorUserId String
+  action      String
+  targetType  String
+  targetId    String?
+  requestId   String?
+  metadata    Json?
+  createdAt   DateTime @default(now())
+  business    Business? @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  actor       User      @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([businessId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([targetType, targetId])
+  @@map("audit_logs")
 }
